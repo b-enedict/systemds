@@ -84,7 +84,8 @@ class TimeseriesLoader(BaseLoader):
                 self.metadata.append(
                     self.modality_type.create_metadata(
                         self.signal_names, data[i], self.sampling_rate
-                    ) | {"file": file}
+                    )
+                    | {"file": file}
                 )
                 self.data.append(data[i])
 

@@ -64,7 +64,8 @@ class PdfLoader(BaseLoader):
             image = image.astype(np.uint8, copy=False)
 
             self.metadata.append(
-                self.modality_type.create_metadata(width, height, channels) | {"file": file}
+                self.modality_type.create_metadata(width, height, channels)
+                | {"file": file}
             )
 
             self.data.append(image)

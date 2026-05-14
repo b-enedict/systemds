@@ -106,7 +106,7 @@ class Alignment(ABC):
             ]
             aligned_modality.metadata[match.primary] = secondary_modality.metadata[
                 match.secondary
-            ]
+            ] | {"matching_idx": match.primary} 
 
         return aligned_modality
 
