@@ -61,9 +61,10 @@ class VideoLoader(BaseLoader):
         chunk_size: Optional[int] = None,
         load=True,
         fps=None,
+        ext=".mp4"
     ):
         super().__init__(
-            source_path, indices, data_type, chunk_size, ModalityType.VIDEO
+            source_path, indices, data_type, chunk_size, ModalityType.VIDEO, ext
         )
         self.load_data_from_file = load
         self.fps = fps
@@ -91,7 +92,7 @@ class VideoLoader(BaseLoader):
         self.metadata.append(
             self.modality_type.create_metadata(
                 self.fps, length, width, height, num_channels
-            )
+            ) | {"file": file}
         )
 
         frames = []
