@@ -29,7 +29,7 @@ class OrbDescriptor:
     kp: object
     desc: object
 
-
+@register_alignment_operator([ModalityType.VIDEO, ModalityType.VIDEO], [ModalityType.VIDEO, ModalityType.IMAGE], [ModalityType.IMAGE, ModalityType.IMAGE])
 class OrbAlignment(Alignment):
     def __init__(self):
         self.orb = cv.ORB_create()

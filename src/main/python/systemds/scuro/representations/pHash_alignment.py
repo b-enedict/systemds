@@ -22,7 +22,7 @@ from systemds.scuro.representations.alignment import Alignment
 import cv2 as cv
 import numpy as np
 
-
+@register_alignment_operator([ModalityType.VIDEO, ModalityType.VIDEO], [ModalityType.VIDEO, ModalityType.IMAGE], [ModalityType.IMAGE, ModalityType.IMAGE])
 class PHashAlignment(Alignment):
     def __init__(self):
         super().__init__("pHashAlignment")
