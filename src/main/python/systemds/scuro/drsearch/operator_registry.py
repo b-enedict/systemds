@@ -19,6 +19,7 @@
 #
 # -------------------------------------------------------------
 from typing import Union, List
+from functools import reduce
 
 from systemds.scuro.modality.type import ModalityType
 from systemds.scuro.representations.representation import Representation
@@ -37,6 +38,7 @@ class Registry:
     _fusion_operators = []
     _context_representation_operators = {}
     _dimensionality_reduction_operators = {}
+    _alignment_operators = {}
 
     def __new__(cls):
         if not cls._instance:
@@ -96,6 +98,18 @@ class Registry:
             self._context_representation_operators[m_type].append(
                 context_representation
             )
+            
+    def add_alignment_operator(self, alignment_operator, modality_combination):
+        n_modalities = len(modality_combination)
+        combined_modality = reduce(lambda a, b: a | b, modality_combination)
+        
+        if not n_modalities in self._alignment_operators.keys():
+            self._alignment_operators[n_modalities] = {}
+        
+        if not combined_modality in self._alignment_operators[n_modalities].keys():
+            self._alignment_operators[n_modalities][combined_modality] = []
+            
+        self._alignment_operators[n_modalities][combined_modality].append(alignment_operator)
 
     def get_representations(self, modality: ModalityType):
         return self._representations[modality]
@@ -138,6 +152,15 @@ class Registry:
 
     def get_context_representations(self, modality_type):
         return self._context_representation_operators[modality_type]
+    
+    def get_alignment_operator(self, modality_combination: List[ModalityType]):
+        n_modalities = len(modality_combination)
+        combined_modality = reduce(lambda a, b: a | b, modality_combination)
+        
+        try:
+            return self._alignment_operators[n_modalities][combined_modality]
+        except:
+            return []
 
 
 def register_representation(modalities: Union[ModalityType, List[ModalityType]]):
@@ -204,6 +227,20 @@ def register_fusion_operator():
 
     def decorator(cls):
         Registry().add_fusion_operator(cls)
+        return cls
+
+    return decorator
+
+def register_alignment_operator(*modality_combinations: List[ModalityType]):
+    """
+    Decorator to register a alginment operator
+    """
+    if isinstance(modality_combinations, List[ModalityType]):
+        modality_combinations = [modality_combinations]
+    
+    def decorator(cls):
+        for combination in modality_combinations:
+            Registry().add_alignment_operator(cls, combination)
         return cls
 
     return decorator
