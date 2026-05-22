@@ -70,6 +70,7 @@ class Task:
         measure_performance=True,
         performance_measures=["accuracy"],
         fusion_train_split=0.8,
+        trace_test_predictions=False,
     ):
         """
         Parent class for the prediction task that is performed on top of the aligned representation
@@ -96,6 +97,8 @@ class Task:
         self.val_scores = PerformanceMeasure("val", performance_measures)
         self.test_scores = PerformanceMeasure("test", performance_measures)
         self.fusion_train_indices = None
+        self.trace_test_predictions = trace_test_predictions
+        self.test_predictions = []
         self._create_cv_splits()
 
     def get_output_stats(self, input_stats):
@@ -260,11 +263,16 @@ class Task:
 
             self._run_fold(model, train_X, train_y, val_X, val_y, test_X, test_y)
 
-        return [
+        results = [
             self.train_scores.compute_averages(),
             self.val_scores.compute_averages(),
             self.test_scores.compute_averages(),
         ]
+
+        if self.trace_test_predictions:
+            return results, self.test_predictions
+
+        return results
 
     def _reset_params(self):
         self.inference_time = []
@@ -279,13 +287,18 @@ class Task:
         train_end = time.time()
         self.training_time.append(train_end - train_start)
         self.train_scores.add_scores(train_score[0])
-        val_score = model.test(val_X, val_y)
+        val_score, _ = model.test(val_X, val_y)
         test_start = time.time()
-        test_score = model.test(np.asarray(test_X), test_y)
+        test_score, preds = model.test(
+            np.asarray(test_X), test_y, trace_predictions=self.trace_test_predictions
+        )
         test_end = time.time()
         self.inference_time.append(test_end - test_start)
         self.val_scores.add_scores(val_score[0])
         self.test_scores.add_scores(test_score[0])
+
+        if self.trace_test_predictions:
+            self.test_predictions.append(preds)
 
     @staticmethod
     def _gather_by_indices(values, indices):

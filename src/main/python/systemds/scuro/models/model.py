@@ -37,7 +37,7 @@ class Model:
         """
         raise f"Fit method not implemented for {self.name}"
 
-    def test(self, X_test, y_test):
+    def test(self, X_test, y_test, trace_predictions=False):
         """
         Tests the classifier on a test or validation set
         """

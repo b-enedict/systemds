@@ -33,6 +33,6 @@ class DiscreteModel(Model):
         train_accuracy = 0
         return train_accuracy
 
-    def test(self, X_test, y_test):
+    def test(self, X_test, y_test, trace_predictions=False):
         test_accuracy = 0
         return test_accuracy
