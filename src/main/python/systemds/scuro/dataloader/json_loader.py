@@ -64,15 +64,16 @@ class JSONLoader(BaseLoader):
             for idx in index:
                 try:
                     text = json_file[idx][self.field]
+                    idx_reference = {"file": file, "file_idx": idx}
                 except:
                     text = json_file[self.field]
+                    idx_reference = {"file": file }
 
                 text = " ".join(text) if isinstance(text, list) else text
                 self.data.append(text)
                 self.metadata.append(
                     self.modality_type.create_metadata(len(text), text)
-                    | json_file[idx]
-                    | {"file": file}
+                    | idx_reference
                 )
 
     def get_stats(self, source_path: str):
