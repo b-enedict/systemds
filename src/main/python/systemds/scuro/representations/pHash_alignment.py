@@ -19,6 +19,8 @@
 #
 # -------------------------------------------------------------
 from systemds.scuro.representations.alignment import Alignment
+from systemds.scuro.drsearch.operator_registry import register_alignment_operator
+from systemds.scuro.modality.type import ModalityType
 import cv2 as cv
 import numpy as np
 

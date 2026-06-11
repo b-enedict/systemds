@@ -19,6 +19,8 @@
 #
 # -------------------------------------------------------------
 from systemds.scuro.representations.alignment import Alignment
+from systemds.scuro.drsearch.operator_registry import register_alignment_operator
+from systemds.scuro.modality.type import ModalityType
 from dataclasses import dataclass
 import numpy as np
 import cv2 as cv
@@ -34,18 +36,25 @@ class OrbAlignment(Alignment):
     def __init__(self):
         self.orb = cv.ORB_create()
         self.bfm = cv.BFMatcher(cv.NORM_HAMMING, crossCheck=True)
-        super().__init("OrbAlignment")
+        super().__init__("OrbAlignment")
 
     def compute_descriptor(self, segment):
-        return [OrbDescriptor(self.orb.detectAndCompute(segment, None))]
+        if segment.ndim == 3:
+            kp, desc = self.orb.detectAndCompute((segment * 255).astype(np.uint8), None)
+            return [OrbDescriptor(kp, desc)]
+        if segment.ndim == 4:
+            return [OrbDescriptor(*self.orb.detectAndCompute(
+                (frame * 255).astype(np.uint8), None
+            )) for frame in segment]
+        raise ValueError(f"Unexpected segment shape: {segment.shape}")
 
     def compare(self, a, b):
         if a.desc is None or b.desc is None:
             return float("inf")
-        matches = bfm.match(a.desc, b.desc)
+        matches = self.bfm.match(a.desc, b.desc)
         good_matches = [m for m in matches if m.distance < 40]
 
         if len(good_matches) == 0:
-            return float(inf)
+            return float("inf")
 
         return np.median([m.distance for m in good_matches])
