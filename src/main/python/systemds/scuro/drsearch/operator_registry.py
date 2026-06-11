@@ -235,9 +235,6 @@ def register_alignment_operator(*modality_combinations: List[ModalityType]):
     """
     Decorator to register a alginment operator
     """
-    if isinstance(modality_combinations, List[ModalityType]):
-        modality_combinations = [modality_combinations]
-    
     def decorator(cls):
         for combination in modality_combinations:
             Registry().add_alignment_operator(cls, combination)
