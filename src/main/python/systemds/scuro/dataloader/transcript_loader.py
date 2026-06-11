@@ -54,6 +54,6 @@ class TranscriptLoader(BaseLoader):
             md["timestamp_end"] = seg.end
             md["text"] = seg.text
 
-            self.metadata.append(md | {"file": file})
+            self.metadata.append({**md, "file": file})
 
             self.data.append(seg.text)

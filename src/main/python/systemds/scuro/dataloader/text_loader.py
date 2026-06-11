@@ -56,9 +56,11 @@ class TextLoader(BaseLoader):
                 if self.prefix:
                     line = re.sub(self.prefix, "", line)
                 line = line.replace("\n", "")
-                self.metadata.append(
-                    self.modality_type.create_metadata(len(line.split()), line)
-                    | {"file": file}
+                self.metadata.append({
+                    
+                    **self.modality_type.create_metadata(len(line.split()), line),
+                    "file": file
+                }
                 )
                 self.data.append(line)
 
