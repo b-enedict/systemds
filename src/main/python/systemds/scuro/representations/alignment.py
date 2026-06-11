@@ -23,7 +23,6 @@ from abc import ABC, abstractmethod
 from collections import defaultdict
 import copy
 
-
 @dataclass
 class Match:
     primary: int
@@ -35,12 +34,12 @@ class Alignment(ABC):
     def __init__(self, name):
         self.name = name
 
-    def execute(self, primary_modality, secondary_modality):
+    def execute(self, fixated_modality, aligned_modality):
         primary_descriptor_collections = self._batch_compute_descriptors(
-            primary_modality
+            fixated_modality
         )
         secondary_descriptor_collections = self._batch_compute_descriptors(
-            secondary_modality
+            aligned_modality
         )
 
         matches = []
@@ -95,16 +94,16 @@ class Alignment(ABC):
         return matches
 
     @staticmethod
-    def apply_matching(alignment, secondary_modality):
-        aligned_modality = copy.deepcopy(secondary_modality)
-        aligned_modality.data = [None] * len(alignment)
-        aligned_modality.metadata = [None] * len(alignment)
+    def apply_matching(matching, aligned_modality):
+        aligned_modality = copy.deepcopy(aligned_modality)
+        aligned_modality.data = [None] * len(matching)
+        aligned_modality.metadata = [None] * len(matching)
 
-        for match in alignment:
-            aligned_modality.data[match.primary] = secondary_modality.data[
+        for match in matching:
+            aligned_modality.data[match.primary] = aligned_modality.data[
                 match.secondary
             ]
-            aligned_modality.metadata[match.primary] = secondary_modality.metadata[
+            aligned_modality.metadata[match.primary] = aligned_modality.metadata[
                 match.secondary
             ] | {"matching_idx": match.primary} 
 
