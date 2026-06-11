@@ -71,9 +71,10 @@ class JSONLoader(BaseLoader):
 
                 text = " ".join(text) if isinstance(text, list) else text
                 self.data.append(text)
-                self.metadata.append(
-                    self.modality_type.create_metadata(len(text), text)
-                    | idx_reference
+                self.metadata.append({   
+                    **self.modality_type.create_metadata(len(text), text),
+                    **idx_reference
+                }
                 )
 
     def get_stats(self, source_path: str):

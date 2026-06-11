@@ -71,8 +71,10 @@ class AudioLoader(BaseLoader):
             if self.normalize:
                 audio = librosa.util.normalize(audio)
 
-        self.metadata.append(
-            self.modality_type.create_metadata(sr, audio) | {"file": file}
+        self.metadata.append({
+            **self.modality_type.create_metadata(sr, audio),
+            "file": file
+        }
         )
 
         self.data.append(audio)
