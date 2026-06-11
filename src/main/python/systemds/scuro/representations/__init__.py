@@ -18,3 +18,5 @@
 # under the License.
 #
 # -------------------------------------------------------------
+from . import orb_alignment
+from . import pHash_alignment
