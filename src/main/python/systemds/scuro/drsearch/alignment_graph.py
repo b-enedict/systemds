@@ -9,145 +9,165 @@ import copy
 
 @dataclass
 class AlignmentNode:
-    representation_id: int
-    implicit_group_id: int
+    group_id: int
     edges: list["AlignmentEdge"]
     
-    def add_edge(self, node, alignment_type, matching):
-        a = AlignmentEdge(
-            node,
-            alignment_type,
-            matching
-        )
-        
-        self.edges.append(a)
+    def __hash__(self):
+        return hash(self.group_id)
     
-    def add_implicit_edge(self, node):
-        self.add_edge(node, "implicit", None)
-    
-    def is_implicitly_aligned_with(self, node):
-        return any(e.to == node and e.alignment_type == "implicit" for e in self.edges)
+    def __eq__(self, other):
+        return isinstance(other, AlignmentNode) and self.group_id == other.group_id
 
 @dataclass
 class AlignmentEdge:
+    start: AlignmentNode
     to: AlignmentNode
     alignment_type: str
     matching: list[Match]
+    # Not relevant for logic, but might be nice for debugging
+    aligned_representation_id: int
+    fixated_representation_id: int
 
 @dataclass
 class MatchingPlan:
-    source_representation: AlignmentNode
+    source_representation_id: int
     alignment_sequence: list[AlignmentEdge]
+    
+    def __str__(self):
+        start = str(self.source_representation_id)
+        stringified_edges = "".join(f"|{e.alignment_type} -> {str(e.fixated_representation_id)}" for e in self.alignment_sequence)
+        return f"{start}{stringified_edges}"
+    
+@dataclass
+class RepresentationWrapper:
+    representation: any
+    group_id: int
+    rep_id: int
 
 class AlignmentGraph:
     def __init__(self, modality_groups):
-        self.modalities = [m for group in modality_groups for m in group]
+        self.representations = []
         self.nodes = []
         self._create_graph_abstraction_from_mod_groups(modality_groups)
         self.registry = Registry() 
     
     def explore_and_execute_possible_alignments(self):
-        for node_a in self.nodes:
-            for node_b in self.nodes: # replace with itertools.product
-                if node_a == node_b or node_a.is_implicitly_aligned_with(node_b):
+        # has to match all representations instead of nodes
+        for rep_a in self.representations:
+            for rep_b in self.representations: # replace with itertools.product
+                # Check if they 1) aren't the same rep 2) don't belong to the same group node
+                node_a = self.get_node(rep_a.rep_id)
+                node_b = self.get_node(rep_b.rep_id)
+                
+                if node_a.group_id == node_b.group_id:
                     continue
                 
-                mod_a = self.convert_node_to_modality(node_a)
-                mod_b = self.convert_node_to_modality(node_b)
-                
-                suitable_alignments = self.registry.get_alignment_operator([mod_a.modality_type, mod_b.modality_type])
+                suitable_alignments = self.registry.get_alignment_operator([rep_a.representation.modality_type, rep_b.representation.modality_type])
                 
                 for alignment in suitable_alignments:
                     a = alignment()
-                    #matching = a.execute(mod_a, mod_b)
+                    #matching = a.execute(rep_a.representation, rep_b.representation)
                     matching = [
-                        Match(0, 1, 0.5),
-                        Match(1, 1, 0.5),
-                        Match(2, 8, 0.5),
-                        Match(3, 20, 0.5),
+                        Match(0, 0, 0.5),
+                        Match(1, 0, 0.5),
+                        Match(2, 1, 0.5),
+                        Match(3, 3, 0.5),
                     ]
-                    node_b.add_edge(node_a, a.name, matching)
+                    # Add a edge between the alignment nodes between which the alignment was calculated
+                    node_b.edges.append(
+                        AlignmentEdge(
+                            node_b,
+                            node_a,
+                            a.name,
+                            matching,
+                            rep_b.rep_id,
+                            rep_a.rep_id
+                        )
+                    )
                 
     def find_representation_subset_alignments(self, representation_subset_ids):
-        node_subset = [self.get_node(idx) for idx in representation_subset_ids ]
-        
-        variations = []
+        # convert rep subset into (deduped) node subset 
+        node_subset = {self.get_node(idx) for idx in representation_subset_ids}
         
         def matching_path_search(start_node, end_node):
-            print(f"Searching path from {start_node.representation_id} to {end_node.representation_id}...")      
+            print(f"Searching path from {start_node.group_id} to {end_node.group_id}...")      
             queue = deque([[e] for e in start_node.edges])
-            visited ={id(e) for e in start_node.edges}
-            result_found = False
+            visited = {id(e): 1 for e in start_node.edges}  # track depth, not just presence
+            min_path_len = None
+            shortest_paths = []
             
-            while queue and not result_found:
+            while queue:
                 path = queue.popleft()
+                
+                if min_path_len is not None and len(path) > min_path_len:
+                    break
+                
                 edge = path[-1]
                 
                 if edge.to == end_node:
-                    result_found = True
-                    queue.append(path)
-                    break
-                
-                for neighbour in edge.to.edges:
-                    if id(neighbour) not in visited:
-                        visited.add(id(neighbour))
-                        queue.append(path + [neighbour])
-            
-            if not result_found:
-                return None
-            
-            shortest_paths = []
-            for path in queue:
-                edge = path[-1]
-                
-                if not edge.to == end_node:
+                    min_path_len = len(path)
+                    shortest_paths.append(path)
                     continue
                 
-                shortest_paths.append(path)
+                for neighbour in edge.to.edges:
+                    neighbour_id = id(neighbour)
+                    # allow visiting if not seen, or seen at the same depth
+                    if neighbour_id not in visited or visited[neighbour_id] >= len(path) + 1:
+                        visited[neighbour_id] = len(path) + 1
+                        queue.append(path + [neighbour])
+            
+            if not shortest_paths:
+                return None
             
             print(f"Found n={len(shortest_paths)} paths!")
             return shortest_paths
         
+        variations = []
         for alignment_target_modality in node_subset:
-            matching_plans = []
+            alignment_path_options = []
             for flexible_modality in node_subset:
-                if alignment_target_modality == flexible_modality or alignment_target_modality.is_implicitly_aligned_with(flexible_modality):
+                if alignment_target_modality == flexible_modality:
                     continue
                 
-                shortest_matching_paths = matching_path_search(start_node=flexible_modality, end_node=alignment_target_modality)
+                shortest_alignment_paths = matching_path_search(start_node=flexible_modality, end_node=alignment_target_modality)
                 
-                if shortest_matching_paths == None:
-                    raise ValueError(f"Missing alignment: Modalities {alignment_target_modality.name} and {flexible_modality.name} couldn't be aligned.")
-                
-                matching_plans.append([MatchingPlan(flexible_modality, path) for path in shortest_matching_paths])
+                if shortest_alignment_paths == None:
+                    raise ValueError(f"Missing alignment: Modalities {alignment_target_modality.group_id} and {flexible_modality.group_id} couldn't be aligned.")
 
-            new_variations = [list(t) for t in list(product(*matching_plans))]
+                # Make all posible combinations of alignment combinations and add to alignment variations
+                alignment_path_options.append(shortest_alignment_paths)
             
-            variations.extend(new_variations)
-                
-        # deduplicate matching plans
-        def canonical_representation(variation):
-            if variation == []:
-                return "None"
-            sorted_variation = sorted(variation, key=lambda v: v.source_representation.representation_id)
+            alignment_combinations = [list(t) for t in list(product(*alignment_path_options))]
             
-            representation_string = []
-            
-            for plan in sorted_variation:
-                path_without_implicit = [e for e in plan.alignment_sequence if e.alignment_type != "implicit"]
 
-                stringified_edges = "".join([f"|{e.alignment_type}->{e.to.implicit_group_id}" for e in path_without_implicit])
-                
-                representation_string.append(f"{plan.source_representation.implicit_group_id}{stringified_edges},")
-
-            return "".join(representation_string)
+            for combo in alignment_combinations:
+                matching_plan_collection = []
+                for rep_id in representation_subset_ids:
+                    matching_path = next((p for p in combo if p[0].start.group_id == rep_id), None)
                     
-        seen = set()
-        deduped_variations = [v for v in variations if not (canonical_representation(v) in seen or seen.add(canonical_representation(v)))]
+                    if matching_path == None:
+                        continue
+                    
+                    matching_plan_collection.append(
+                        MatchingPlan(
+                            rep_id,
+                            matching_path
+                        )
+                    )
+                variations.append(matching_plan_collection)
         
-        return deduped_variations
+        def format_variations(variations):
+            inner = []
+            for v in variations:
+                plans = ",\n".join(f"    {str(p)}" for p in v)
+                inner.append(f"  [\n{plans}\n  ]")
+            return "[\n" + "\n\n".join(inner) + "\n]"
+
+        print(format_variations(variations))
+
+        return variations
     
-    def execute_matching_plans(self, modality_subset, matching_plans):
+    def execute_matching_plan(self, modality_subset, matching_plans):
         #TODO: Think about how modalities are copied first to avoid overwriting and side effects
         for plan in matching_plans:
             matchings = [a.matching for a in plan.alignment_application_sequence if not a.alignment_type == "implicit"]
@@ -157,57 +177,43 @@ class AlignmentGraph:
     
     def _create_graph_abstraction_from_mod_groups(self, modality_groups):
         for group in modality_groups:
-            if len(group) == 1:
-                single_mod = group[0]
-                self.get_node(single_mod, single_mod.modality_id)
-                continue
+            implicit_group_id = group[0].modality_id
             
-            implicit_group_id = None
-            for mod_a in group:
-                if implicit_group_id == None:
-                    implicit_group_id = mod_a.modality_id
-                
-                node_a = self.get_node(mod_a, implicit_group_id)
-                for mod_b in group: # replace with itertools.product
-                    if mod_a == mod_b:
-                        continue
-                    
-                    node_b = self.get_node(mod_b, implicit_group_id)
-                    
-                    node_a.add_implicit_edge(node_b)
-        
-    def convert_node_to_modality(self, node):
-        return next(m for m in self.modalities if m.modality_id == node.representation_id)
+            # Save new node
+            self.nodes.append(
+                AlignmentNode(
+                    implicit_group_id,
+                    []
+                )
+            )
+            
+            for rep_a in group:
+                self.representations.append(
+                    RepresentationWrapper(
+                        rep_a,
+                        implicit_group_id,
+                        rep_a.modality_id
+                    )
+                )
     
     def register_new_representation(existing_id, new_id):
-        existing_node = next((n for n in self.nodes if n.representation_id == existing_id), None)
+        # Search existing representation
+        existing_rep = next((r for r in self.representations if r.modality_id == existing_id), None)
         
-        if existing_id == None:
-            raise ValueError(f"Representation ID {existing_id} couldn't be found in alignment graph nodes")
-        
-        new_node = self.get_node(new_id, existing_id.implicit_group_id)
-        
-        existing_node.add_implicit_edge(new_node)
-        new_node.add_implicit_edge(existing_node)
-    
-    def get_node(self, modality: Modality | int, implicit_group_id = None):
-        mod_id = modality if isinstance(modality, int) else modality.modality_id
-        node = next((n for n in self.nodes if n.representation_id == mod_id), None)
-        
-        if node != None:
-            return node
-        
-        if implicit_group_id == None:
-            raise("When a new node is created, a implicit_group_id needs to be provided")
-        
-        node = AlignmentNode(
-            mod_id,
-            implicit_group_id,
-            []
+        # Save new wrapper with same implicit group_id
+        self.representations.append(
+            RepresentationWrapper(
+                None,
+                existing_rep.implicit_group_id,
+                new_id
+            )
         )
         
-        self.nodes.append(node)
-        return node
+    
+    def get_node(self, representation_id: int):
+        rep = next(r for r in self.representations if r.rep_id == representation_id)
+        
+        return next((n for n in self.nodes if n.group_id == rep.group_id), None)
                     
     
     
