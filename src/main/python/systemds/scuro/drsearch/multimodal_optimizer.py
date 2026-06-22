@@ -34,6 +34,7 @@ from systemds.scuro.representations.aggregated_representation import (
     AggregatedRepresentation,
 )
 from systemds.scuro.representations.aggregate import Aggregation
+from systemds.scuro.representations.aligned_representation import AlignedRepresentation
 from systemds.scuro.drsearch.operator_registry import Registry
 from systemds.scuro.utils.schema_helpers import get_shape
 
@@ -101,6 +102,7 @@ class MultimodalOptimizer:
         self,
         modalities: List[Any],
         unimodal_optimization_results: Any,
+        alignment_graph: Any,
         tasks: List[Any],
         k: int = 2,
         debug: bool = True,
@@ -125,6 +127,7 @@ class MultimodalOptimizer:
             unimodal_optimization_results
         )
         self.optimization_results = []
+        self.alignment_graph = alignment_graph
         self.checkpoint_every = checkpoint_every
         self.resume = resume
         self._checkpoint_manager = CheckpointManager(
@@ -385,24 +388,42 @@ class MultimodalOptimizer:
 
         n = len(leaf_infos)
 
-        for permuted_leaf_infos in itertools.permutations(leaf_infos, n):
-            base_builder = RepresentationDAGBuilder()
-            leaf_id_map = {}
-            for idx, (modality_id, repr_idx) in enumerate(permuted_leaf_infos):
-                nodeid = base_builder.create_leaf_node(modality_id, repr_idx)
-                leaf_id_map[idx] = nodeid
+        modality_ids = [m for m, _ in leaf_infos]
+        alignment_variants = self.alignment_graph.find_representation_subset_alignments(modality_ids)
+        
+        for alignment_variant in alignment_variants:
+            for permuted_leaf_infos in itertools.permutations(leaf_infos, n):
+                base_builder = RepresentationDAGBuilder()
+                leaf_id_map = {}
+                for idx, (modality_id, repr_idx) in enumerate(permuted_leaf_infos):
+                    nodeid = base_builder.create_leaf_node(modality_id, repr_idx)
+                    
+                    matching_plan = next((p for p in alignment_variant if p.source_representation_id == modality_id), None)
+                    if matching_plan:
+                        # if a matching plan exists for the modality_id add alignment node after representation node
+                        nodeid = base_builder.create_operation_node(
+                            AlignedRepresentation,
+                            [nodeid],
+                            {
+                                "matching_sequence": matching_plan,
+                                "description": str(matching_plan)
+                            }
+                        )
+                        
+                    leaf_id_map[idx] = nodeid
+                    
 
-            indices = list(range(n))
+                indices = list(range(n))
 
-            for tree in gen_trees(indices):
-                variants = build_variants(tree, base_builder, leaf_id_map)
-                for builder_variant, root_id in variants:
-                    try:
-                        yield builder_variant.build(root_id)
-                    except ValueError:
-                        if self.debug:
-                            print(f"[DEBUG] Skipping invalid DAG for root {root_id}")
-                        continue
+                for tree in gen_trees(indices):
+                    variants = build_variants(tree, base_builder, leaf_id_map)
+                    for builder_variant, root_id in variants:
+                        try:
+                            yield builder_variant.build(root_id)
+                        except ValueError:
+                            if self.debug:
+                                print(f"[DEBUG] Skipping invalid DAG for root {root_id}")
+                            continue
 
     def _evaluate_dag(self, dag: RepresentationDag, task: Task) -> "OptimizationResult":
         start_time = time.time()

@@ -29,6 +29,7 @@ from systemds.scuro.representations.representation import (
 from systemds.scuro.representations.aggregated_representation import (
     AggregatedRepresentation,
 )
+from systemds.scuro.representations.aligned_representation import AlignedRepresentation
 from systemds.scuro.representations.context import Context
 from systemds.scuro.representations.dimensionality_reduction import (
     DimensionalityReduction,
@@ -306,6 +307,7 @@ class RepresentationDag:
                             )
                         elif isinstance(node_operation, AggregatedRepresentation):
                             result = node_operation.transform(input_mods[0])
+                        # TODO: If clause for node is a matching
                         elif isinstance(node_operation, UnimodalRepresentation):
                             if rep_cache is not None:
                                 result = rep_cache[node_operation.name]
@@ -336,7 +338,7 @@ class RepresentationDag:
                         result = input_mods[0].context(node_operation)
                     elif isinstance(node_operation, DimensionalityReduction):
                         result = input_mods[0].dimensionality_reduction(node_operation)
-                    elif isinstance(node_operation, AggregatedRepresentation):
+                    elif isinstance(node_operation, AggregatedRepresentation) or isinstance(node_operation, AlignedRepresentation):
                         result = node_operation.transform(input_mods[0])
                     elif isinstance(node_operation, UnimodalRepresentation):
                         if rep_cache is not None:

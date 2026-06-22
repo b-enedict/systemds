@@ -54,6 +54,7 @@ class UnimodalOptimizer:
         self,
         modalities,
         tasks,
+        alignment_graph,
         debug=True,
         save_all_results=False,
         result_path=None,
@@ -67,6 +68,7 @@ class UnimodalOptimizer:
         self.enable_checkpointing = enable_checkpointing
         self.modalities = modalities
         self.tasks = tasks
+        self.alignment_graph = alignment_graph
         self.modality_ids = [modality.modality_id for modality in modalities]
         self.save_all_results = save_all_results
         self.result_path = result_path
@@ -412,6 +414,8 @@ class UnimodalOptimizer:
         rep_node_id = builder.create_operation_node(
             operator.__class__, [leaf_id], operator.get_current_parameters()
         )
+        # TODO: Add implicit edge to alignment graph
+        self.alignment_graph.register_new_representation(leaf_id, rep_node_id)
         current_node_id = rep_node_id
         rep_dag = builder.build(current_node_id)
         dags.append(rep_dag)

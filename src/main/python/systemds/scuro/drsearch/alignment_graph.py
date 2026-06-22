@@ -165,15 +165,7 @@ class AlignmentGraph:
 
         print(format_variations(variations))
 
-        return variations
-    
-    def execute_matching_plan(self, modality_subset, matching_plans):
-        #TODO: Think about how modalities are copied first to avoid overwriting and side effects
-        for plan in matching_plans:
-            matchings = [a.matching for a in plan.alignment_application_sequence if not a.alignment_type == "implicit"]
-            
-            for matching in matchings:
-                Alignment.apply_matching(plan.source_representation, matching)         
+        return variations 
     
     def _create_graph_abstraction_from_mod_groups(self, modality_groups):
         for group in modality_groups:
