@@ -96,16 +96,17 @@ class Alignment(ABC):
     @staticmethod
     def apply_matching(matching, aligned_modality):
         aligned_modality = copy.deepcopy(aligned_modality)
+        original_data = aligned_modality.data
+        original_metadata = aligned_modality.metadata
         aligned_modality.data = [None] * len(matching)
         aligned_modality.metadata = [None] * len(matching)
 
         for match in matching:
-            aligned_modality.data[match.primary] = aligned_modality.data[
-                match.secondary
-            ]
-            aligned_modality.metadata[match.primary] = aligned_modality.metadata[
-                match.secondary
-            ] | {"matching_idx": match.primary} 
+            aligned_modality.data[match.primary] = original_data[match.secondary]
+            aligned_modality.metadata[match.primary] = {
+                **original_metadata[match.secondary],
+                "matching_idx": match.primary,
+            }
 
         return aligned_modality
 
