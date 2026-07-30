@@ -1,0 +1,312 @@
+# -------------------------------------------------------------
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+# -------------------------------------------------------------
+from enum import Enum
+from typing import List
+
+from systemds.scuro.modality.unimodal_modality import UnimodalModality
+
+
+class PairedOperation(Enum):
+    """
+    Operations that a ``PairedModality`` can delegate to its contained
+    modalities. The operation is only applied to a contained modality if it is
+    listed among that modality's allowed operations, otherwise it is skipped and
+    the modality is passed through unchanged.
+    """
+
+    REPRESENTATION = "representation"
+    CONTEXT = "context"
+    AGGREGATION = "aggregation"
+    WINDOW_AGGREGATION = "window_aggregation"
+    DIMENSIONALITY_REDUCTION = "dimensionality_reduction"
+    PADDING = "padding"
+
+
+class PairedModality:
+    """
+    Wraps two (or more) unimodal modalities of the same type and applies the
+    same transformations and representations to all of them, mirroring the
+    interface of :class:`UnimodalModality`.
+
+    For every operation an ``allowed_operations`` specification decides, per
+    modality, whether the operation is applied. If an operation is not allowed
+    for a given modality (e.g. padding is not possible for it), the operation is
+    skipped for that modality and it is passed through unchanged.
+    """
+
+    def __init__(self, modalities, allowed_operations=None, default_modality_index=0):
+        """
+        :param modalities: List of modalities to pair. They must all share the
+            same modality type.
+        :param allowed_operations: Optional specification of which operations
+            are possible for each modality. Either ``None`` (all operations
+            allowed for every modality) or a list parallel to ``modalities``
+            where each entry is ``None`` (all allowed) or an iterable of
+            :class:`PairedOperation` (or their string values).
+        :param default_modality_index: Index of the modality that represents the
+            pair when a single value is requested (data, metadata, type, ...).
+        """
+        if len(modalities) < 2:
+            raise ValueError("PairedModality requires at least two modalities")
+
+        for modality in modalities[1:]:
+            if modality.modality_type != modalities[0].modality_type:
+                raise ValueError("Modalities must have the same type")
+
+        if not 0 <= default_modality_index < len(modalities):
+            raise ValueError("default_modality_index is out of range")
+
+        self.modalities = list(modalities)
+        self.default_modality_index = default_modality_index
+        self.allowed_operations = self._normalize_allowed_operations(
+            allowed_operations, len(self.modalities)
+        )
+
+    # ------------------------------------------------------------------
+    # Allowed operation handling
+    # ------------------------------------------------------------------
+    def _normalize_allowed_operations(self, allowed_operations, n):
+        if allowed_operations is None:
+            return [set(PairedOperation) for _ in range(n)]
+
+        if len(allowed_operations) != n:
+            raise ValueError(
+                "allowed_operations must have one entry per modality "
+                f"({n} expected, {len(allowed_operations)} given)"
+            )
+
+        normalized = []
+        for ops in allowed_operations:
+            if ops is None:
+                normalized.append(set(PairedOperation))
+            else:
+                normalized.append({self._to_operation(op) for op in ops})
+        return normalized
+
+    @staticmethod
+    def _to_operation(operation):
+        if isinstance(operation, PairedOperation):
+            return operation
+        return PairedOperation(operation)
+
+    def _is_allowed(self, index, operation):
+        return operation in self.allowed_operations[index]
+
+    # ------------------------------------------------------------------
+    # Delegation helpers
+    # ------------------------------------------------------------------
+    def _apply_to_each(self, operation, fn):
+        """
+        Applies ``fn(modality, index)`` to every contained modality for which
+        ``operation`` is allowed and passes the others through unchanged, then
+        wraps the results in a new ``PairedModality``.
+        """
+        results = []
+        for index, modality in enumerate(self.modalities):
+            if self._is_allowed(index, operation):
+                results.append(fn(modality, index))
+            else:
+                results.append(modality)
+        return self._wrap(results)
+
+    def _wrap(self, modalities):
+        return PairedModality(
+            modalities, self.allowed_operations, self.default_modality_index
+        )
+
+    # ------------------------------------------------------------------
+    # UnimodalModality-compatible interface
+    # ------------------------------------------------------------------
+    def extract_raw_data(self):
+        for modality in self.modalities:
+            modality.extract_raw_data()
+
+    def context(self, context_operator):
+        return self._apply_to_each(
+            PairedOperation.CONTEXT,
+            lambda modality, index: modality.context(context_operator),
+        )
+
+    def aggregate(self, aggregation_function):
+        return self._apply_to_each(
+            PairedOperation.AGGREGATION,
+            lambda modality, index: modality.aggregate(aggregation_function),
+        )
+
+    def window_aggregation(self, window_size, aggregation):
+        return self._apply_to_each(
+            PairedOperation.WINDOW_AGGREGATION,
+            lambda modality, index: modality.window_aggregation(
+                window_size, aggregation
+            ),
+        )
+
+    def dimensionality_reduction(self, dimensionality_reduction_operator):
+        return self._apply_to_each(
+            PairedOperation.DIMENSIONALITY_REDUCTION,
+            lambda modality, index: modality.dimensionality_reduction(
+                dimensionality_reduction_operator
+            ),
+        )
+
+    def apply_representation(self, representation, aggregation=None):
+        return self._apply_to_each(
+            PairedOperation.REPRESENTATION,
+            lambda modality, index: self._transform(
+                modality, index, representation, aggregation
+            ),
+        )
+
+    def apply_representations(self, representations, aggregation=None, parallel=False):
+        """
+        Applies a list of representations to every contained modality.
+        :return: Dict mapping representation name to the resulting PairedModality
+        """
+        return {
+            representation.name: self.apply_representation(representation, aggregation)
+            for representation in representations
+        }
+
+    def _transform(self, modality, index, representation, aggregation):
+        # Padding is bundled into the representation step for unimodal
+        # modalities, so it is gated separately here.
+        if isinstance(modality, UnimodalModality):
+            return modality.apply_representation(
+                representation,
+                aggregation=aggregation,
+                apply_padding=self._is_allowed(index, PairedOperation.PADDING),
+            )
+        return modality.apply_representation(representation, aggregation=aggregation)
+
+    def pad(self, value=0, max_len=None):
+        for index, modality in enumerate(self.modalities):
+            if self._is_allowed(index, PairedOperation.PADDING):
+                modality.pad(value=value, max_len=max_len)
+        return self
+
+    def flatten(self, padding=False):
+        for index, modality in enumerate(self.modalities):
+            do_pad = padding and self._is_allowed(index, PairedOperation.PADDING)
+            modality.flatten(padding=do_pad)
+        return self
+
+    def copy_from_instance(self):
+        return PairedModality(
+            [modality.copy_from_instance() for modality in self.modalities],
+            self.allowed_operations,
+            self.default_modality_index,
+        )
+
+    # ------------------------------------------------------------------
+    # Access to the representative (default) modality
+    # ------------------------------------------------------------------
+    def get_default(self):
+        return self.modalities[self.default_modality_index]
+
+    @property
+    def modality_type(self):
+        return self.get_default().modality_type
+
+    @property
+    def schema(self):
+        return self.get_default().schema
+
+    @property
+    def modality_id(self):
+        return self.get_default().modality_id
+
+    @property
+    def data_type(self):
+        return self.get_default().data_type
+
+    @property
+    def data(self):
+        # Return the data of *all* contained modalities so that whenever the
+        # pipeline reads ``.data`` to store, cache, serialize or hand it to a
+        # task, no modality is dropped and paired results stay meaningful. The
+        # result is a list aligned with ``self.modalities`` (index i holds the
+        # data of modality i). Use ``get_default().data`` if you specifically
+        # need the representative modality's array.
+        return [modality.data for modality in self.modalities]
+
+    @data.setter
+    def data(self, value):
+        # Distribute per-modality data back so the round-trip
+        # (read ``.data`` -> materialize/restore -> write ``.data``) keeps every
+        # modality intact. ``value`` is normally the (possibly shared-memory
+        # backed) counterpart of what the getter returned, i.e. a sequence
+        # aligned with ``self.modalities``. Fall back to assigning the default
+        # modality for anything that is not such a sequence.
+        if (
+            value is not None
+            and hasattr(value, "__len__")
+            and len(value) == len(self.modalities)
+        ):
+            for modality, modality_data in zip(self.modalities, value):
+                modality.data = modality_data
+        else:
+            self.get_default().data = value
+
+    @property
+    def stats(self):
+        return self.get_default().stats
+
+    @property
+    def data_loader(self):
+        # The scheduler inspects the leaf modality's data_loader (e.g. for
+        # chunk_size) when grouping leaf-dependent nodes.
+        return self.get_default().data_loader
+
+    @property
+    def metadata(self):
+        return self.get_default().metadata
+
+    @property
+    def transform_time(self):
+        return sum(modality.transform_time for modality in self.modalities)
+
+    def has_data(self):
+        return self.get_default().has_data()
+
+    def has_metadata(self):
+        return self.get_default().has_metadata()
+
+    def get_stats(self):
+        return self.get_default().get_stats()
+
+    def estimate_peak_memory_bytes(self):
+        return self.get_default().estimate_peak_memory_bytes()
+
+    def calculate_memory_usage(self):
+        # The result cache calls this on the (transformed) modality it stores.
+        return self.get_default().calculate_memory_usage()
+
+    # ------------------------------------------------------------------
+    # Container conveniences
+    # ------------------------------------------------------------------
+    def __len__(self):
+        return len(self.modalities)
+
+    def __iter__(self):
+        return iter(self.modalities)
+
+    def __getitem__(self, index):
+        return self.modalities[index]
