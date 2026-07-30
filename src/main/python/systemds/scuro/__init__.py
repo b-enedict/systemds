@@ -24,6 +24,7 @@ from systemds.scuro.dataloader.image_loader import ImageLoader
 from systemds.scuro.dataloader.video_loader import VideoLoader
 from systemds.scuro.dataloader.text_loader import TextLoader
 from systemds.scuro.dataloader.json_loader import JSONLoader
+from systemds.scuro.dataloader.ocr_loader import OCRLoader
 from systemds.scuro.representations.representation import Representation
 from systemds.scuro.representations.aggregate import Aggregation
 from systemds.scuro.representations.aggregated_representation import (
@@ -94,6 +95,7 @@ from systemds.scuro.utils.identifier import Identifier
 from systemds.scuro.modality.transformed import TransformedModality
 from systemds.scuro.modality.type import ModalityType
 from systemds.scuro.modality.unimodal_modality import UnimodalModality
+from systemds.scuro.modality.paired_modality import PairedModality, PairedOperation
 from systemds.scuro.drsearch.task import Task
 from systemds.scuro.drsearch.operator_registry import Registry
 from systemds.scuro.drsearch.optimization_data import OptimizationData
@@ -130,6 +132,7 @@ __all__ = [
     "AudioLoader",
     "VideoLoader",
     "TextLoader",
+    "OCRLoader",
     "Representation",
     "Aggregation",
     "AggregatedRepresentation",
@@ -175,6 +178,8 @@ __all__ = [
     "TransformedModality",
     "ModalityType",
     "UnimodalModality",
+    "PairedModality",
+    "PairedOperation",
     "Task",
     "Registry",
     "OptimizationData",

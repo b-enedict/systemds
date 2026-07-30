@@ -136,10 +136,13 @@ class UnimodalModality(Modality):
         if self.data is None:
             raise Exception("Data is None")
 
-    def apply_representations(self, representations, aggregation=None, parallel=False):
+    def apply_representations(
+        self, representations, aggregation=None, parallel=False, apply_padding=True
+    ):
         """
         Applies a list of representations to the modality. Specifically, it applies the representations to the modality in a chunked manner.
         :param representations: List of representations to apply
+        :param apply_padding: If True, pads variable length instances to a common length
         :return: List of transformed modalities
         """
         transformed_modalities_per_representation = {}
@@ -191,11 +194,12 @@ class UnimodalModality(Modality):
             )
 
         for representation in representations:
-            self._apply_padding(
-                transformed_modalities_per_representation[representation.name],
-                original_lengths_per_representation[representation.name],
-                padding_per_representation[representation.name],
-            )
+            if apply_padding:
+                self._apply_padding(
+                    transformed_modalities_per_representation[representation.name],
+                    original_lengths_per_representation[representation.name],
+                    padding_per_representation[representation.name],
+                )
             transformed_modalities_per_representation[
                 representation.name
             ].transform_time += (time.time() - start)
@@ -205,10 +209,10 @@ class UnimodalModality(Modality):
         gc.collect()
         return transformed_modalities_per_representation
 
-    def apply_representation(self, representation, aggregation=None):
-        return self.apply_representations([representation], aggregation=aggregation)[
-            representation.name
-        ]
+    def apply_representation(self, representation, aggregation=None, apply_padding=True):
+        return self.apply_representations(
+            [representation], aggregation=aggregation, apply_padding=apply_padding
+        )[representation.name]
 
     def _apply_padding(self, modality, original_lengths, pad_dim_one):
         if len(original_lengths) > 0 and min(original_lengths) < max(original_lengths):
