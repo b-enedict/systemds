@@ -549,6 +549,9 @@ class NodeExecutor:
                             task_results[node_id].test_score = result["scores"][
                                 2
                             ].average_scores
+                            task_results[node_id].test_predictions = getattr(
+                                result["scores"][2], "predictions", None
+                            )
                             if self.enable_checkpointing:
                                 self.checkpoint_manager.increment(node_id)
                                 self.checkpoint_manager.checkpoint_if_due(task_results)
@@ -783,6 +786,11 @@ class ResultEntry:
     val_score: PerformanceMeasure = None
     train_score: PerformanceMeasure = None
     test_score: PerformanceMeasure = None
+    # Per-query prediction trace (e.g. RetrievalEvaluationTask's
+    # trace_test_predictions), if the task attaches one to its returned test
+    # score object -- None for tasks that don't. Kept separate from
+    # test_score itself, which is reduced to plain-dict average_scores.
+    test_predictions: Any = None
     representation_time: float = 0.0
     task_time: float = 0.0
     dag: RepresentationDag = None
