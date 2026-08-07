@@ -18,6 +18,7 @@
 # under the License.
 #
 # -------------------------------------------------------------
+import sys
 from typing import List
 
 import numpy as np
@@ -226,6 +227,45 @@ class Modality:
 
     def has_metadata(self):
         return self.metadata is not None and len(self.metadata) != 0
+
+    def calculate_memory_usage(self):
+        """Actual (post-execution) memory footprint of this modality's real
+        data/metadata, as opposed to estimate_memory_bytes()'s pre-execution
+        estimate from .stats. Lives on the base class (not just
+        TransformedModality, which historically defined this alone) so every
+        Modality subclass -- UnimodalModality, JoinedModality,
+        JoinedTransformedModality included -- has it; NodeExecutor's result
+        cache calls this on whatever modality it's tracking, regardless of
+        subclass."""
+        data_bytes = 0
+        for instance in self.data:
+            data_bytes += self._estimate_data_bytes(instance)
+
+        md_bytes = 0
+        for value in self.metadata:
+            md_bytes += self._estimate_data_bytes(value)
+
+        return (
+            data_bytes
+            + md_bytes
+            + sys.getsizeof(self.data_type)
+            + sys.getsizeof(self.modality_id)
+            + sys.getsizeof(self.schema)
+            + sys.getsizeof(self.stats)
+            + sys.getsizeof(getattr(self, "self_contained", True))
+            + sys.getsizeof(self.transform_time)
+            + sys.getsizeof(self.modality_type)
+        )
+
+    def _estimate_data_bytes(self, instance):
+        if isinstance(instance, np.ndarray):
+            return instance.nbytes
+        elif isinstance(instance, list):
+            return sum(self._estimate_data_bytes(item) for item in instance)
+        elif isinstance(instance, dict):
+            return sum(self._estimate_data_bytes(item) for item in instance.values())
+        else:
+            return sys.getsizeof(instance)
 
     def is_aligned(self, other_modality):
         aligned = True
