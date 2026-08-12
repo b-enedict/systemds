@@ -132,7 +132,7 @@ class BaseLoader(ABC):
         Loads the next chunk of data
         """
         self.data = []
-        # TODO: Handle metadata correctly
+        self.metadata = []
         next_chunk_indices = self.indices[
             self._next_chunk
             * self._chunk_size : (self._next_chunk + 1)

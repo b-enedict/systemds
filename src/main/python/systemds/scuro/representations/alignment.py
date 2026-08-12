@@ -23,11 +23,28 @@ from abc import ABC, abstractmethod
 from collections import defaultdict
 import copy
 
+import numpy as np
+
+
 @dataclass
 class Match:
     primary: int
     secondary: int
     distance: float
+
+
+def _empty_like(reference):
+    """Type-appropriate 'no match found' placeholder, modeled on `reference`
+    (an existing data instance from the same modality) so it survives the
+    modality's metadata handlers (e.g. TEXT's `len(data)`) the same way a
+    real instance would."""
+    if isinstance(reference, str):
+        return ""
+    if isinstance(reference, np.ndarray):
+        return np.zeros_like(reference)
+    if isinstance(reference, list):
+        return []
+    return reference
 
 
 class Alignment(ABC):
@@ -98,15 +115,38 @@ class Alignment(ABC):
         aligned_modality = copy.deepcopy(aligned_modality)
         original_data = aligned_modality.data
         original_metadata = aligned_modality.metadata
-        aligned_modality.data = [None] * len(matching)
-        aligned_modality.metadata = [None] * len(matching)
 
+        new_data = [None] * len(matching)
+        new_metadata = [None] * len(matching)
         for match in matching:
-            aligned_modality.data[match.primary] = original_data[match.secondary]
-            aligned_modality.metadata[match.primary] = {
+            if match.secondary is None:
+                # No descriptor match was found for this primary instance
+                # (e.g. a blank/corrupt frame) -- fill with an empty
+                # placeholder instead of crashing, but tag it so it's
+                # discoverable if it skews downstream results.
+                print(
+                    f"Alignment.apply_matching: no match found for primary "
+                    f"index {match.primary}; filling with an empty placeholder"
+                )
+                new_data[match.primary] = _empty_like(original_data[0])
+                new_metadata[match.primary] = {
+                    **copy.deepcopy(original_metadata[0]),
+                    "matching_idx": match.primary,
+                    "unmatched": True,
+                }
+                continue
+
+            new_data[match.primary] = original_data[match.secondary]
+            new_metadata[match.primary] = {
                 **original_metadata[match.secondary],
                 "matching_idx": match.primary,
             }
+
+        # Assign metadata (a plain attribute) before data (a property whose
+        # setter eagerly calls update_metadata()) so that trigger only ever
+        # sees fully-populated data/metadata, never `None` placeholders.
+        aligned_modality.metadata = new_metadata
+        aligned_modality.data = new_data
 
         return aligned_modality
 
