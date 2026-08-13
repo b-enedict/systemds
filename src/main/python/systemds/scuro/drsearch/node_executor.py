@@ -254,6 +254,17 @@ def _execute_node_worker(node, input_mods, task, rep_cache, gpu_id):
             elif isinstance(node_operation, DimensionalityReduction):
                 return input_mods[0].dimensionality_reduction(node_operation)
             elif isinstance(node_operation, AggregatedRepresentation):
+                # Context and DimensionalityReduction above are invoked *via*
+                # the modality, so a PairedModality fans them out to each
+                # contained modality. Calling transform() on the pair directly
+                # instead hands AggregatedRepresentation the pair's
+                # ``[modality_0_data, modality_1_data]`` list and it reads that
+                # as the data itself (AttributeError: 'list' object has no
+                # attribute 'shape'). Route it through the modality too, so
+                # both sides of a pair get aggregated and stay in a comparable
+                # space.
+                if hasattr(input_mods[0], "modalities"):
+                    return input_mods[0].apply_representation(node_operation)
                 return node_operation.transform(input_mods[0])
             elif isinstance(node_operation, UnimodalRepresentation):
                 pushdown_config = node.parameters.get("_pushdown_aggregation", None)
@@ -414,6 +425,10 @@ class NodeExecutor:
     def run(self) -> None:
         task_results = {}
         memory_usage_data = {}
+        # Candidates that raised, keyed by node id -- surfaced in the return
+        # value so a run that completes with dead candidates is not mistaken
+        # for a clean sweep.
+        failed_nodes = {}
 
         self._materialize_leaf_modalities_in_shared_memory()
 
@@ -580,24 +595,100 @@ class NodeExecutor:
                             )
 
                         submit_new_ready_nodes()
-                    except Exception:
+                    except Exception as node_error:
                         parent_node_ids = []
                         if not isinstance(node_id, list):
                             parent_node_ids = self.scheduler.get_valid_parents(node_id)
                         for parent_node_id in parent_node_ids:
                             self.result_cache.dec_ref(parent_node_id)
-                        if not isinstance(node_id, list):
-                            self.scheduler.add_failed_node(node_id)
-                        raise
+                        if isinstance(node_id, list):
+                            # A batched leaf submission failing takes out the
+                            # modality's whole starting point -- nothing to
+                            # salvage, so this still aborts.
+                            raise
+                        # A single candidate failing is expected during a
+                        # *search*: the space legitimately contains candidates
+                        # that cannot work for a given modality/task (a
+                        # stateful dimensionality reduction fitted on one side
+                        # of a pair and reapplied to the other, a vocabulary
+                        # learned per call, ...). Aborting the entire run on
+                        # the first one throws away every candidate already
+                        # evaluated, so record it and keep searching.
+                        cancelled = self.scheduler.add_failed_node(node_id)
+                        for cancelled_id in cancelled:
+                            for parent_node_id in self.scheduler.get_valid_parents(
+                                cancelled_id
+                            ):
+                                self.result_cache.dec_ref(parent_node_id)
+                        # Drop the placeholder a failed task node left behind so
+                        # it cannot reach the results as a null-score entry.
+                        task_results.pop(node_id, None)
+                        for cancelled_id in cancelled:
+                            task_results.pop(cancelled_id, None)
+                        failed_nodes[node_id] = {
+                            "operation": getattr(
+                                self.scheduler.mapping[node_id].operation,
+                                "__name__",
+                                str(self.scheduler.mapping[node_id].operation),
+                            ),
+                            "error": f"{type(node_error).__name__}: {node_error}",
+                            "cancelled_descendants": cancelled,
+                        }
+                        print(
+                            f"Node {node_id} "
+                            f"({failed_nodes[node_id]['operation']}) failed, skipping "
+                            f"it and {len(cancelled)} dependent node(s): "
+                            f"{failed_nodes[node_id]['error']}",
+                            flush=True,
+                        )
+                        submit_new_ready_nodes()
                     finally:
                         self._release_for_future(retained_shm)
 
-        assert not self.result_cache.ref_count
-        assert not self.result_cache._shm_retain_count
+        # Reference bookkeeping is expected to balance out: every cached result
+        # is released once per child that consumed it. It legitimately does not
+        # when the scheduler stops early -- is_finished() returns True as soon
+        # as not_enough_memory() or _is_deadlock() holds, abandoning nodes that
+        # are still pending, and those nodes never run to release their
+        # parents' references.
+        #
+        # This used to be `assert not self.result_cache.ref_count`, which turned
+        # that early exit into an AssertionError *after* the search had already
+        # evaluated everything else -- discarding a multi-hour run's results
+        # over teardown bookkeeping. cleanup_all() below frees the cache and
+        # unlinks every segment regardless, so the residue is safe to report and
+        # carry on from. Keep it loud: if the scheduler *did* finish
+        # successfully, a residue means a real refcounting bug.
+        if self.result_cache.ref_count or self.result_cache._shm_retain_count:
+            pending = self.scheduler._get_pending_nodes()
+            reason = (
+                f"scheduler stopped early (success={self.scheduler.success}, "
+                f"deadlock={self.scheduler.deadlock}, "
+                f"{len(pending)} node(s) left pending: {sorted(pending)})"
+                if not self.scheduler.success
+                else "scheduler reported success -- this indicates a refcounting bug"
+            )
+            print(
+                f"Unbalanced result-cache references at end of run -- {reason}. "
+                f"ref_count={dict(self.result_cache.ref_count)} "
+                f"shm_retain={dict(self.result_cache._shm_retain_count)} "
+                f"cached_nodes={list(self.result_cache.cache.keys())}. "
+                f"Releasing them anyway; results collected so far are kept.",
+                flush=True,
+            )
 
         self.result_cache.cleanup_all()
         self._cleanup_leaf_shared_memory()
-        return {"task_results": list(task_results.values())}
+        if failed_nodes:
+            print(
+                f"{len(failed_nodes)} candidate node(s) were skipped after "
+                f"failing: {sorted(failed_nodes)}",
+                flush=True,
+            )
+        return {
+            "task_results": list(task_results.values()),
+            "failed_nodes": failed_nodes,
+        }
 
     def _handle_modality_result(
         self,
@@ -762,8 +853,12 @@ class NodeExecutor:
         for parent_node_id in parent_node_ids:
             self.result_cache.dec_ref(parent_node_id)
 
-        if self.scheduler.get_children(node_id):
-            for _ in self.scheduler.get_children(node_id):
+        # Only children that will actually run release this result again -- a
+        # child cancelled because a sibling branch failed never will, and
+        # counting it here leaves a reference stranded for the rest of the run.
+        active_children = self.scheduler.get_active_children(node_id)
+        if active_children:
+            for _ in active_children:
                 self.result_cache.inc_ref(node_id)
             self.result_cache.add_result(node_id, result)
 

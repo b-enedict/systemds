@@ -140,10 +140,54 @@ class MemoryAwareNodeScheduler:
         return runnable_nodes
 
     def add_failed_node(self, node_id: str):
+        """Retire a node whose execution raised, and cancel everything that
+        depended on it.
+
+        Returns the list of cancelled descendant node ids so the caller can
+        release the cache references those nodes would have consumed.
+
+        Without the cascade, a failed node stays in ``topo_order`` and never
+        decrements its children's ``unresolved_parents``, so those children can
+        never become runnable while ``_is_success`` keeps reporting False --
+        the executor loop then spins with no futures in flight and no node it
+        is allowed to submit.
+        """
         self.failed_nodes.append(node_id)
         self.running_nodes.remove(node_id)
 
         self._release_memory(node_id, self.mapping[node_id].gpu_id)
+
+        if node_id in self.topo_order:
+            self.topo_order.remove(node_id)
+
+        for parent_id in self.parents.get(node_id, set()):
+            if self.remaining_children.get(parent_id, 0) > 0:
+                self.remaining_children[parent_id] -= 1
+
+        return self._cancel_descendants(node_id)
+
+    def _cancel_descendants(self, node_id: str) -> List[str]:
+        """Drop the whole subtree below ``node_id`` from the schedule -- its
+        input will never materialize, so none of it can run."""
+        cancelled: List[str] = []
+        stack = list(self.children[node_id])
+        while stack:
+            descendant = stack.pop()
+            if descendant in self.cancelled_nodes:
+                continue
+            self.cancelled_nodes.append(descendant)
+            cancelled.append(descendant)
+
+            if descendant in self.topo_order:
+                self.topo_order.remove(descendant)
+            if descendant in self.ready_nodes:
+                self.ready_nodes.remove(descendant)
+            for parent_id in self.parents.get(descendant, set()):
+                if self.remaining_children.get(parent_id, 0) > 0:
+                    self.remaining_children[parent_id] -= 1
+
+            stack.extend(self.children[descendant])
+        return cancelled
 
     def move_to_running(self, node_id: str | list):
         self.ready_nodes.remove(node_id)
@@ -195,6 +239,23 @@ class MemoryAwareNodeScheduler:
 
     def get_children(self, node_id: str) -> List[str]:
         return list(self.children[node_id])
+
+    def get_active_children(self, node_id: str) -> List[str]:
+        """Children that can still execute -- excludes ones cancelled because an
+        ancestor failed, and failed nodes themselves.
+
+        A cached result is released once per child that actually consumes it, so
+        reference counts have to be taken against these rather than against
+        `get_children`: counting a cancelled child adds a reference that nothing
+        will ever release, which strands the result (and its shared-memory
+        segment) in the cache until the end of the run.
+        """
+        return [
+            child_id
+            for child_id in self.children[node_id]
+            if child_id not in self.cancelled_nodes
+            and child_id not in self.failed_nodes
+        ]
 
     def update_node_stats_and_reestimate_descendants(
         self, node_id: str, actual_stats: Any

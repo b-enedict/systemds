@@ -76,6 +76,9 @@ class PairedModality:
 
         self.modalities = list(modalities)
         self.default_modality_index = default_modality_index
+        # Strong reference to a shared-memory wrapper assigned through the
+        # ``data`` setter -- see the comment there for why dropping it segfaults.
+        self._shared_memory_backing = None
         self.allowed_operations = self._normalize_allowed_operations(
             allowed_operations, len(self.modalities)
         )
@@ -128,9 +131,17 @@ class PairedModality:
         return self._wrap(results)
 
     def _wrap(self, modalities):
-        return PairedModality(
+        wrapped = PairedModality(
             modalities, self.allowed_operations, self.default_modality_index
         )
+        # An operation can hand back a contained modality unchanged (e.g.
+        # AggregatedRepresentation returns its input when the dimensions
+        # already match), so the new pair may hold data that is still views
+        # into this pair's shared-memory segment. Carry the reference that
+        # keeps that segment mapped, or those views dangle as soon as this
+        # pair is released.
+        wrapped._shared_memory_backing = self._shared_memory_backing
+        return wrapped
 
     # ------------------------------------------------------------------
     # UnimodalModality-compatible interface
@@ -238,6 +249,13 @@ class PairedModality:
         return self.get_default().data_type
 
     @property
+    def self_contained(self):
+        # AggregatedRepresentation.transform (and any other representation that
+        # builds a TransformedModality from its input) reads this off the
+        # modality it is handed, which for a paired search is this object.
+        return self.get_default().self_contained
+
+    @property
     def data(self):
         # Return the data of *all* contained modalities so that whenever the
         # pipeline reads ``.data`` to store, cache, serialize or hand it to a
@@ -255,6 +273,23 @@ class PairedModality:
         # backed) counterpart of what the getter returned, i.e. a sequence
         # aligned with ``self.modalities``. Fall back to assigning the default
         # modality for anything that is not such a sequence.
+        # A shared-memory wrapper (duck-typed by ``shm_name``) hands out numpy
+        # *views* into its mapped segment, and unmaps that segment as soon as it
+        # is garbage collected -- so distributing ``value[i]`` below without
+        # keeping ``value`` itself alive leaves every contained modality holding
+        # views into freed memory, and the next read or pickle of them is a
+        # use-after-free (SIGSEGV, no traceback, and in a spawned-worker
+        # pipeline it surfaces only as returncode -11). Since the getter returns
+        # a fresh list, this object is otherwise the pair's only reference to
+        # the wrapper: hold it for as long as the views can be reached.
+        if hasattr(value, "shm_name"):
+            self._shared_memory_backing = value
+
+        # ``add_shared_memory_candidate`` takes its *nested* branch for a pair,
+        # because the getter's ``[modality_0_data, modality_1_data]`` is exactly
+        # a list-of-lists-of-arrays, and the resulting wrapper's ``len`` is its
+        # group count -- which equals ``len(self.modalities)``, so distributing
+        # one group per contained modality is the right thing to do.
         if (
             value is not None
             and hasattr(value, "__len__")

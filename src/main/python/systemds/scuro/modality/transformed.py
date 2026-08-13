@@ -114,7 +114,17 @@ class TransformedModality(Modality):
             self, context_operator, self_contained=self.self_contained
         )
         start = time.time()
-        transformed_modality.data = context_operator.execute(self)
+        # A context operator that only *annotates metadata* rather than
+        # reshaping the data returns None -- the SentenceBoundarySplitIndices /
+        # OverlappingSplitIndices family records "text_spans" on the metadata
+        # and leaves the text itself untouched, so the representation
+        # downstream (Bert/CLIPText) reads full texts + spans. Assigning that
+        # None straight onto .data wipes the text, and the representation then
+        # dies on `self.full_texts[idx]` with "'NoneType' object is not
+        # subscriptable". Carry the original data over instead, matching what
+        # UnimodalModality.context already does.
+        d = context_operator.execute(self)
+        transformed_modality.data = self.data if d is None else d
         transformed_modality.transform_time += time.time() - start
         return transformed_modality
 
