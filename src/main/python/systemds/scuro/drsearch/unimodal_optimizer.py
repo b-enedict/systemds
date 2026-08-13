@@ -266,7 +266,16 @@ class UnimodalOptimizer:
                 if self.save_all_results:
                     self.store_results(f"{modality.modality_id}_unimodal_results.pkl")
             except Exception as e:
-                print(f"Error processing modality {modality.modality_id}: {e}")
+                # stderr, not stdout: traceback.print_exc() below writes to
+                # stderr, and a caller capturing the two streams to separate
+                # files would otherwise get the one-line summary and its own
+                # traceback in different places.
+                import sys
+
+                print(
+                    f"Error processing modality {modality.modality_id}: {e}",
+                    file=sys.stderr,
+                )
                 import traceback
 
                 traceback.print_exc()

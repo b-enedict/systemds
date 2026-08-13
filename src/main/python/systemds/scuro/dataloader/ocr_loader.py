@@ -70,6 +70,16 @@ class OCRLoader(BaseLoader):
         self.file_sanity_check(file)
 
         image = cv2.imread(file, cv2.IMREAD_COLOR)
+        # cv2.imread signals an undecodable file by *returning None* rather
+        # than raising. Passing that straight into cvtColor reaches OpenCV's
+        # native assertion layer, which depending on the build aborts the
+        # interpreter outright instead of raising -- killing the process with
+        # no Python traceback. Fail loudly here so the caller can log it.
+        if image is None:
+            raise ValueError(
+                f"cv2 could not decode image {file} (unsupported format, or "
+                f"truncated/corrupt file)"
+            )
         image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
         text = pytesseract.image_to_string(
