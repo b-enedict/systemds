@@ -48,6 +48,11 @@ class MLPAveraging(DimensionalityReduction):
     This operator is used to reduce the dimensionality of a representation using a simple average pooling operation.
     """
 
+    # The projection matrix is built per call, so two modalities reduced
+    # independently land in two unrelated spaces unless the module is shared.
+    # See Representation.shares_fit_state.
+    shares_fit_state = True
+
     def __init__(self, output_dim=512, batch_size=32, params=None):
         parameters = {
             "output_dim": [64, 128, 256, 512, 1024, 2048, 4096],
@@ -150,8 +155,6 @@ class MLPAveraging(DimensionalityReduction):
         return {"cpu_peak_bytes": cpu_peak, "gpu_peak_bytes": gpu_peak}
 
     def execute(self, data):
-        set_random_seeds(42)
-
         input_dim = data.shape[1]
         if input_dim <= self.output_dim:
             warnings.warn(
@@ -159,8 +162,21 @@ class MLPAveraging(DimensionalityReduction):
             )  # TODO: this should be pruned as possible representation, could add output_dim as parameter to reps if possible
             return data
 
-        dim_reduction_model = AggregationMLP(input_dim, self.output_dim).to(self.device)
-        dim_reduction_model.eval()
+        # The projection is randomly initialised and never trained, so it is
+        # only a *shared* space if every side goes through the same weights.
+        # Seeding alone is not enough: it makes two calls agree only when they
+        # also agree on input_dim. Reuse the actual module instead.
+        cached = self.fit_state
+        if cached is not None and cached[0] == input_dim:
+            dim_reduction_model = cached[1]
+        else:
+            set_random_seeds(42)
+            dim_reduction_model = AggregationMLP(input_dim, self.output_dim).to(
+                self.device
+            )
+            dim_reduction_model.eval()
+            if self.reuse_fit_state:
+                self.fit_state = (input_dim, dim_reduction_model)
 
         tensor_data = torch.from_numpy(data).float()
 

@@ -48,6 +48,24 @@ def pushdown_aggregation_for_node(
     return AggregatedRepresentation(params=pushdown_config)
 
 
+def apply_aggregated_representation(modality, aggregated_representation):
+    """Apply an ``AggregatedRepresentation`` through the modality where it
+    knows how, and directly otherwise.
+
+    ``AggregatedRepresentation`` is the one operator kind dispatched as
+    ``operation.transform(modality)`` instead of through a method on the
+    modality, so a *container* modality never gets the chance to fan it out
+    over what it contains. ``PairedModality`` exposes
+    ``apply_aggregated_representation`` for exactly that -- without it the
+    aggregation reads the pair's per-modality arrays as instances and reduces
+    across the pair itself. Everything else keeps the direct call.
+    """
+    fan_out = getattr(modality, "apply_aggregated_representation", None)
+    if fan_out is not None:
+        return fan_out(aggregated_representation)
+    return aggregated_representation.transform(modality)
+
+
 class LRUCache:
     def __init__(self, max_size: int = 256):
         self.max_size = max_size
@@ -305,7 +323,9 @@ class RepresentationDag:
                                 node_operation
                             )
                         elif isinstance(node_operation, AggregatedRepresentation):
-                            result = node_operation.transform(input_mods[0])
+                            result = apply_aggregated_representation(
+                                input_mods[0], node_operation
+                            )
                         elif isinstance(node_operation, UnimodalRepresentation):
                             if rep_cache is not None:
                                 result = rep_cache[node_operation.name]
@@ -337,7 +357,9 @@ class RepresentationDag:
                     elif isinstance(node_operation, DimensionalityReduction):
                         result = input_mods[0].dimensionality_reduction(node_operation)
                     elif isinstance(node_operation, AggregatedRepresentation):
-                        result = node_operation.transform(input_mods[0])
+                        result = apply_aggregated_representation(
+                            input_mods[0], node_operation
+                        )
                     elif isinstance(node_operation, UnimodalRepresentation):
                         if rep_cache is not None:
                             result = rep_cache[node_operation.name]

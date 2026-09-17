@@ -567,6 +567,12 @@ class NodeExecutor:
                             task_results[node_id].test_predictions = getattr(
                                 result["scores"][2], "predictions", None
                             )
+                            # A task that ran but declined to score says so
+                            # through its score dict -- the only channel back
+                            # from the spawned worker. Promote that to the
+                            # entry's status and take the marker keys out
+                            # again, so the score dicts stay metrics-only.
+                            self._promote_status(task_results[node_id])
                             if self.enable_checkpointing:
                                 self.checkpoint_manager.increment(node_id)
                                 self.checkpoint_manager.checkpoint_if_due(task_results)
@@ -620,11 +626,24 @@ class NodeExecutor:
                                 cancelled_id
                             ):
                                 self.result_cache.dec_ref(parent_node_id)
-                        # Drop the placeholder a failed task node left behind so
-                        # it cannot reach the results as a null-score entry.
-                        task_results.pop(node_id, None)
+                        # Record the failure rather than dropping it. This used
+                        # to pop the placeholder so a failed node could not
+                        # reach the results as a null-score entry -- but that
+                        # also deleted every trace of the candidate, leaving a
+                        # results file that claims to have searched one
+                        # candidate fewer than it did, with a silent gap in the
+                        # dag ids. Keeping it flagged as FAILED makes "could
+                        # not be evaluated" distinguishable from both "scored
+                        # badly" and "never tried"; scores stay None so nothing
+                        # can mistake it for a measurement.
+                        reason = f"{type(node_error).__name__}: {node_error}"
+                        self._record_failed_entry(task_results, node_id, reason)
                         for cancelled_id in cancelled:
-                            task_results.pop(cancelled_id, None)
+                            self._record_failed_entry(
+                                task_results,
+                                cancelled_id,
+                                f"cancelled: node {node_id} failed ({reason})",
+                            )
                         failed_nodes[node_id] = {
                             "operation": getattr(
                                 self.scheduler.mapping[node_id].operation,
@@ -862,6 +881,57 @@ class NodeExecutor:
                 self.result_cache.inc_ref(node_id)
             self.result_cache.add_result(node_id, result)
 
+    #: Keys a task can put in its score dict to report that it ran but could
+    #: not produce a measurement. See ResultStatus.UNSCORABLE.
+    UNSCORABLE_KEY = "status/unscorable"
+    UNSCORABLE_REASON_KEY = "status/reason"
+
+    def _promote_status(self, entry) -> None:
+        """Move a task's unscorable marker out of the score dicts onto the
+        entry, so `val_score`/`test_score` hold metrics and nothing else."""
+        unscorable = False
+        reason = None
+        for scores in (entry.train_score, entry.val_score, entry.test_score):
+            if not isinstance(scores, dict):
+                continue
+            if scores.pop(self.UNSCORABLE_KEY, False):
+                unscorable = True
+            popped_reason = scores.pop(self.UNSCORABLE_REASON_KEY, None)
+            if popped_reason is not None:
+                reason = popped_reason
+        if unscorable:
+            entry.status = ResultStatus.UNSCORABLE
+            entry.status_reason = reason
+
+    def _record_failed_entry(self, task_results, node_id, reason) -> None:
+        """Keep a failed or cancelled *task* node in the results, flagged.
+
+        Only task nodes ever become result entries, so a representation node
+        that raised is represented here by the task nodes it took down with
+        it -- which may not have been submitted yet, and so may have no
+        placeholder to flag. Build one in that case, from the dag the node
+        roots, so the candidate still appears.
+
+        Scores are left at None: a 0.0 would be a measurement, and the point
+        of this entry is that no measurement was made.
+        """
+        node = self.scheduler.mapping.get(node_id)
+        if node is None or not self._is_task_node(node):
+            return
+
+        entry = task_results.get(node_id)
+        if entry is None:
+            dag = self._get_dag_from_node_ids(node_id)
+            if dag is None:
+                # Nothing to hang the entry off -- downstream bookkeeping keys
+                # everything by dag. The run-level `failed_nodes` report still
+                # names the node.
+                return
+            entry = ResultEntry(dag=dag)
+            task_results[node_id] = entry
+        entry.status = ResultStatus.FAILED
+        entry.status_reason = reason
+
     def _get_nodes_by_ids(self, nodes_ids: List[str]) -> List[RepresentationNode]:
         return [self.scheduler.mapping[node_id] for node_id in nodes_ids]
 
@@ -874,6 +944,28 @@ class NodeExecutor:
     @staticmethod
     def _is_task_node(node: RepresentationNode) -> bool:
         return bool(getattr(node, "parameters", {}).get("_node_kind") == "task")
+
+
+class ResultStatus:
+    """Why a :class:`ResultEntry` holds the scores it holds.
+
+    The three are not interchangeable and must not be averaged together:
+
+    * ``SCORED`` -- the task ran and produced numbers. Only these are
+      measurements.
+    * ``UNSCORABLE`` -- the task ran but declined to score (a retrieval task
+      handed a query and a corpus that do not share a feature space, say).
+      Its scores are placeholders, not a result of 0.0.
+    * ``FAILED`` -- the node raised, or was cancelled because a node it
+      depended on raised. Scores are ``None``.
+
+    Consumers that rank or aggregate must look at ``status`` first;
+    :func:`rank_by_tradeoff` already skips everything that is not ``SCORED``.
+    """
+
+    SCORED = "scored"
+    UNSCORABLE = "unscorable"
+    FAILED = "failed"
 
 
 @dataclass
@@ -890,3 +982,7 @@ class ResultEntry:
     task_time: float = 0.0
     dag: RepresentationDag = None
     tradeoff_score: float = 0.0
+    # See ResultStatus. Anything other than SCORED means the numbers above are
+    # not a measurement of this candidate.
+    status: str = ResultStatus.SCORED
+    status_reason: Any = None

@@ -40,6 +40,20 @@ class PairedOperation(Enum):
     PADDING = "padding"
 
 
+#: Every operation that changes an embedding's shape or the space it lives in.
+#:
+#: A retrieval pair's query side has to receive all of these or it silently
+#: stops being comparable with the corpus: whatever stage runs on the corpus
+#: alone leaves the query at the bare representation's own output width, and
+#: the two can no longer be ranked against each other. ``PADDING`` is the one
+#: operation that is legitimately corpus-only -- padding a question out to the
+#: corpus's instance length is meaningless -- so it is the only one left out.
+#:
+#: Pass this as the query side's ``allowed_operations`` entry:
+#: ``PairedModality([corpus, query], [None, SHAPE_AFFECTING_OPERATIONS])``.
+SHAPE_AFFECTING_OPERATIONS = frozenset(PairedOperation) - {PairedOperation.PADDING}
+
+
 class PairedModality:
     """
     Wraps two (or more) unimodal modalities of the same type and applies the
@@ -51,6 +65,15 @@ class PairedModality:
     for a given modality (e.g. padding is not possible for it), the operation is
     skipped for that modality and it is passed through unchanged.
     """
+
+    #: Which contained modality a state-fitting operator is fitted on, with
+    #: every other side merely transformed by that fitted state (see
+    #: :meth:`_apply_to_each`). Index 0 is the corpus by convention in every
+    #: retrieval pair, and a vocabulary belongs to the corpus, not to the
+    #: handful of short questions asked against it. A class attribute rather
+    #: than a constructor argument so the subclasses that rebuild a pair
+    #: (``_wrap``, ``copy_from_instance``) carry it without restating it.
+    fit_modality_index = 0
 
     def __init__(self, modalities, allowed_operations=None, default_modality_index=0):
         """
@@ -116,18 +139,48 @@ class PairedModality:
     # ------------------------------------------------------------------
     # Delegation helpers
     # ------------------------------------------------------------------
-    def _apply_to_each(self, operation, fn):
+    def _apply_to_each(self, operation, fn, operator=None):
         """
         Applies ``fn(modality, index)`` to every contained modality for which
         ``operation`` is allowed and passes the others through unchanged, then
         wraps the results in a new ``PairedModality``.
+
+        ``operator``, when given, is the operator behind ``fn``. If it fits
+        state on its input (``Representation.shares_fit_state`` -- a TF-IDF/BoW
+        vocabulary, an MLP projection), it is applied to
+        :attr:`fit_modality_index` first and told to reuse what it fitted for
+        every other side. Without that, each side gets its own vocabulary or
+        its own random projection and the pair comes out in two unrelated
+        feature spaces that cannot be compared.
         """
-        results = []
-        for index, modality in enumerate(self.modalities):
+        share_fit = operator is not None and getattr(
+            operator, "shares_fit_state", False
+        )
+        if share_fit:
+            operator.fit_state = None
+            operator.reuse_fit_state = True
+
+        indices = list(range(len(self.modalities)))
+        if share_fit:
+            # Stable: the fit side first, every other side in its original
+            # order. Sorting on a bool puts False (the fit side) first.
+            indices.sort(key=lambda index: index != self.fit_modality_index)
+
+        results = [None] * len(self.modalities)
+        for index in indices:
+            modality = self.modalities[index]
             if self._is_allowed(index, operation):
-                results.append(fn(modality, index))
+                results[index] = fn(modality, index)
             else:
-                results.append(modality)
+                results[index] = modality
+
+        if share_fit:
+            # The shared state belongs to this one fan-out only. Leaving it on
+            # the operator would make a later, unrelated call reuse a stale
+            # vocabulary (and would drag it through every pickle to a worker).
+            operator.reuse_fit_state = False
+            operator.fit_state = None
+
         return self._wrap(results)
 
     def _wrap(self, modalities):
@@ -154,6 +207,26 @@ class PairedModality:
         return self._apply_to_each(
             PairedOperation.CONTEXT,
             lambda modality, index: modality.context(context_operator),
+            operator=context_operator,
+        )
+
+    def apply_aggregated_representation(self, aggregated_representation):
+        """
+        Applies an ``AggregatedRepresentation`` to every contained modality for
+        which ``AGGREGATION`` is allowed.
+
+        ``RepresentationDag`` dispatches an ``AggregatedRepresentation`` as
+        ``operation.transform(modality)`` rather than through a modality
+        method, which for a pair hands the representation *this* object. Its
+        ``.data`` is one array per contained modality, so the aggregation reads
+        the pair's two modalities as two "instances" and reduces across them --
+        raising on a ragged corpus and collapsing the pair on a uniform one.
+        Fan out instead, like every other operation kind.
+        """
+        return self._apply_to_each(
+            PairedOperation.AGGREGATION,
+            lambda modality, index: aggregated_representation.transform(modality),
+            operator=aggregated_representation,
         )
 
     def aggregate(self, aggregation_function):
@@ -176,6 +249,7 @@ class PairedModality:
             lambda modality, index: modality.dimensionality_reduction(
                 dimensionality_reduction_operator
             ),
+            operator=dimensionality_reduction_operator,
         )
 
     def apply_representation(self, representation, aggregation=None):
@@ -184,6 +258,7 @@ class PairedModality:
             lambda modality, index: self._transform(
                 modality, index, representation, aggregation
             ),
+            operator=representation,
         )
 
     def apply_representations(self, representations, aggregation=None, parallel=False):

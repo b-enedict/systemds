@@ -33,6 +33,10 @@ from systemds.scuro.drsearch.operator_registry import register_representation
 
 @register_representation(ModalityType.TEXT)
 class TfIdf(UnimodalRepresentation):
+    # The vocabulary is fitted, so two modalities transformed independently
+    # land in two unrelated feature spaces. See Representation.shares_fit_state.
+    shares_fit_state = True
+
     def __init__(self, min_df=2, output_file=None, params=None):
         parameters = {"min_df": [min_df, 4, 8]}
         super().__init__("TF-IDF", ModalityType.EMBEDDING, parameters)
@@ -63,9 +67,17 @@ class TfIdf(UnimodalRepresentation):
     def transform(self, modality, aggregation=None):
         transformed_modality = TransformedModality(modality, self)
 
-        vectorizer = TfidfVectorizer(min_df=self.min_df)
-
-        X = vectorizer.fit_transform(modality.data).astype(np.float32, copy=False)
+        vectorizer = self.fit_state
+        if vectorizer is None:
+            vectorizer = TfidfVectorizer(min_df=self.min_df)
+            X = vectorizer.fit_transform(modality.data)
+            if self.reuse_fit_state:
+                self.fit_state = vectorizer
+        else:
+            # Same vocabulary and same idf weights as the side this was fitted
+            # on, so the two are directly comparable.
+            X = vectorizer.transform(modality.data)
+        X = X.astype(np.float32, copy=False)
         if self.output_file is not None:
             save_embeddings(X, self.output_file)
 

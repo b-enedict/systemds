@@ -33,6 +33,10 @@ from systemds.scuro.dataloader.text_loader import TextStats
 
 @register_representation(ModalityType.TEXT)
 class BoW(UnimodalRepresentation):
+    # The vocabulary is fitted, so two modalities transformed independently
+    # land in two unrelated feature spaces. See Representation.shares_fit_state.
+    shares_fit_state = True
+
     def __init__(self, ngram_range=2, min_df=2, output_file=None, params=None):
         parameters = {"ngram_range": [2, 3, 5, 10], "min_df": [1, 2, 4, 8]}
         super().__init__("BoW", ModalityType.EMBEDDING, parameters)
@@ -72,15 +76,19 @@ class BoW(UnimodalRepresentation):
 
     def transform(self, modality, aggregation=None):
         transformed_modality = TransformedModality(modality, self)
-        vectorizer = CountVectorizer(
-            ngram_range=(1, self.ngram_range), min_df=self.min_df
-        )
-
-        X = (
-            vectorizer.fit_transform(modality.data)
-            .toarray()
-            .astype(np.float32, copy=False)
-        )
+        vectorizer = self.fit_state
+        if vectorizer is None:
+            vectorizer = CountVectorizer(
+                ngram_range=(1, self.ngram_range), min_df=self.min_df
+            )
+            X = vectorizer.fit_transform(modality.data)
+            if self.reuse_fit_state:
+                self.fit_state = vectorizer
+        else:
+            # Same vocabulary as the side this was fitted on, so the two are
+            # directly comparable.
+            X = vectorizer.transform(modality.data)
+        X = X.toarray().astype(np.float32, copy=False)
 
         if self.output_file is not None:
             save_embeddings(X, self.output_file)

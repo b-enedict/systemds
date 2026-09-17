@@ -28,7 +28,11 @@ from typing import List, Any, Optional, Dict
 from functools import lru_cache
 
 from systemds.scuro import ModalityType
-from systemds.scuro.drsearch.node_executor import NodeExecutor, ResultEntry
+from systemds.scuro.drsearch.node_executor import (
+    NodeExecutor,
+    ResultEntry,
+    ResultStatus,
+)
 from systemds.scuro.drsearch.ranking import rank_by_tradeoff
 from systemds.scuro.drsearch.task import PerformanceMeasure
 from systemds.scuro.representations.concatenation import Concatenation
@@ -338,6 +342,11 @@ class UnimodalOptimizer:
 
         exec_out = node_executor.run()
         task_results = exec_out["task_results"]
+        # The executor reports the nodes that raised. Carrying them out with
+        # the results is what lets a caller tell a clean sweep from a run that
+        # lost candidates -- each one also appears among `task_results` as a
+        # FAILED entry, this is the node-level detail behind it.
+        local_results.failed_nodes.update(exec_out.get("failed_nodes", {}))
 
         for task_result in task_results:
             local_results.add_task_result(task_result, dags)
@@ -384,6 +393,7 @@ class UnimodalOptimizer:
         return dags, dags_with_pushdown, expanded_dags_with_task_roots
 
     def _merge_results(self, local_results):
+        self.operator_performance.failed_nodes.update(local_results.failed_nodes)
         for modality_id in local_results.results:
             for task_name in local_results.results[modality_id]:
                 self.operator_performance.results[modality_id][task_name].extend(
@@ -625,6 +635,9 @@ class UnimodalResults:
         self.store_cache = store_cache
         self.k = k
         self.metric_name = metric_name
+        # Node-level detail for the candidates that raised, keyed by node id.
+        # See UnimodalOptimizer._process_modality.
+        self.failed_nodes = {}
         for modality in self.modality_ids:
             self.results[modality] = {task_name: [] for task_name in self.task_names}
             self.cache[modality] = {task_name: [] for task_name in self.task_names}
@@ -641,6 +654,9 @@ class UnimodalResults:
         # TODO: Take care of modality cache in executor
         if (
             self.store_cache
+            # A failed/unscorable entry has no val_score to read, and nothing
+            # that could not be measured belongs in the best-k cache.
+            and task_result.status == ResultStatus.SCORED
             and task_result.val_score[self.metric_name]
             > self.cache[task_result.dag.nodes[0].modality_id][task_name][-1].val_score[
                 self.metric_name

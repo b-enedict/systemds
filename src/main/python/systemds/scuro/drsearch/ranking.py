@@ -31,9 +31,26 @@ def rank_by_tradeoff(
     cache_scores: bool = True,
     score_attr: str = "tradeoff_score",
 ):
-    entries = list(entries)
-    if not entries:
+    all_entries = list(entries)
+    if not all_entries:
         return [], []
+
+    # Candidates that could not be evaluated (see ResultStatus) carry
+    # placeholder scores or none at all. Ranking them would put a
+    # non-measurement on the leaderboard -- at the bottom, where it reads as
+    # "this representation is bad for this task" rather than "this was never
+    # measured" -- and would drag the min/max normalisation range with it.
+    # Drop them before anything reads a score. The returned indices stay
+    # relative to the caller's list, so a parallel cache still lines up.
+    scorable = [
+        (index, entry)
+        for index, entry in enumerate(all_entries)
+        if getattr(entry, "status", "scored") == "scored"
+    ]
+    if not scorable:
+        return [], []
+    original_indices = [index for index, _ in scorable]
+    entries = [entry for _, entry in scorable]
 
     performance_score_accessor = lambda entry: getattr(entry, "val_score")[
         performance_metric_name
@@ -81,13 +98,12 @@ def rank_by_tradeoff(
             else:
                 setattr(entry, score_attr, score)
 
-    sorted_entries = sorted(entries, key=lambda e: e.tradeoff_score, reverse=True)
-
-    sorted_indices = [
-        i
-        for i, _ in sorted(
-            enumerate(entries), key=lambda pair: pair[1].tradeoff_score, reverse=True
-        )
-    ]
+    order = sorted(
+        range(len(entries)),
+        key=lambda i: entries[i].tradeoff_score,
+        reverse=True,
+    )
+    sorted_entries = [entries[i] for i in order]
+    sorted_indices = [original_indices[i] for i in order]
 
     return sorted_entries, sorted_indices

@@ -53,8 +53,11 @@ class AggregatedRepresentation(Representation):
     def get_output_stats(self, input_stats: RepresentationStats) -> RepresentationStats:
         input_shape = list(copy.deepcopy(input_stats.output_shape))
         if self.target_dimensions is not None:
+            # Leading axes go first, matching what `transform` reduces below --
+            # `pop()` (trailing) would predict the feature axis away and then
+            # trip `assert_output_stats`.
             while len(input_shape) > self.target_dimensions:
-                input_shape.pop()
+                input_shape.pop(0)
         out_shape = tuple(input_shape)
         self.stats = RepresentationStats(
             input_stats.num_instances,
@@ -100,12 +103,18 @@ class AggregatedRepresentation(Representation):
             if len(input_dimensions) == self.target_dimensions:
                 return modality
             else:
-                i = len(input_dimensions) - 1
-                aggregate_dim = ()
-                while len(input_dimensions) > self.target_dimensions:
-                    aggregate_dim = aggregate_dim + (i,)
-                    i -= 1
-                    input_dimensions = input_dimensions[:-1]
+                # Reduce the *leading* axes and keep the trailing ones. For an
+                # instance shaped (n_chunks, D) with target_dimensions=1 that
+                # averages the chunks into one D-dimensional vector, which is
+                # what `Aggregation.execute`'s own default (aggregate_dim=(0,))
+                # does and what every consumer of an embedding expects.
+                # Reducing from the last axis backwards instead -- as this did
+                # -- averaged the embedding away and kept one scalar per chunk,
+                # leaving a (n, n_chunks) "embedding" that shares no space with
+                # anything.
+                aggregate_dim = tuple(
+                    range(len(input_dimensions) - self.target_dimensions)
+                )
 
         aggregated_data = self.aggregation.execute(modality, aggregate_dim)
 

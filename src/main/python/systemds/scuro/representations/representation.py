@@ -32,12 +32,26 @@ class RepresentationStats:
 
 
 class Representation:
+    #: True for representations that *fit* something on their input -- a
+    #: vocabulary, a projection matrix -- and so produce a different feature
+    #: space on every call. Subclasses that set this must honour `fit_state`
+    #: and `reuse_fit_state` in their `transform`/`execute`.
+    shares_fit_state = False
+
     def __init__(self, name, parameters):
         self.name = name
         self._parameters = parameters
         self.self_contained = True
         self.representation_id = Identifier().new_id()
         self.stats = None
+        # Fit-state sharing, off by default so a standalone modality keeps
+        # fitting per call exactly as before. `PairedModality` turns
+        # `reuse_fit_state` on, applies the representation to its fit side
+        # (the corpus) first, and lets the remaining sides reuse whatever
+        # landed in `fit_state` -- otherwise the corpus and the queries end up
+        # in two unrelated spaces and nothing can be compared across them.
+        self.fit_state = None
+        self.reuse_fit_state = False
 
     @property
     def parameters(self):

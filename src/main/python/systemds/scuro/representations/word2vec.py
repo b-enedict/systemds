@@ -43,6 +43,11 @@ def get_embedding(sentence, model):
 
 @register_representation(ModalityType.TEXT)
 class W2V(UnimodalRepresentation):
+    # The model is trained per call, so two modalities embedded independently
+    # land in two unrelated spaces of identical width -- undetectable
+    # downstream. See Representation.shares_fit_state.
+    shares_fit_state = True
+
     def __init__(self, vector_size=150, min_count=1, output_file=None, params=None):
         parameters = {
             "vector_size": [50, 100, 150, 200],
@@ -76,12 +81,22 @@ class W2V(UnimodalRepresentation):
 
     def transform(self, modality, params=None):
         transformed_modality = TransformedModality(modality, self)
-        t = [list(tokenize(s.lower())) for s in modality.data]
-        model = Word2Vec(
-            sentences=t,
-            vector_size=self.vector_size,
-            min_count=self.min_count,
-        )
+        # The model is *trained* here, so two modalities transformed
+        # independently get two unrelated embedding spaces. Unlike a fitted
+        # vocabulary this does not change the output width -- `vector_size`
+        # fixes it -- so nothing downstream can detect it: the two sides have
+        # matching shapes and produce a perfectly plausible, meaningless
+        # similarity. Share the trained model when the caller asks for it.
+        model = self.fit_state
+        if model is None:
+            t = [list(tokenize(s.lower())) for s in modality.data]
+            model = Word2Vec(
+                sentences=t,
+                vector_size=self.vector_size,
+                min_count=self.min_count,
+            )
+            if self.reuse_fit_state:
+                self.fit_state = model
         embeddings = []
         for sentences in modality.data:
             tokens = list(tokenize(sentences.lower()))
